@@ -48,18 +48,30 @@ def database_check():
     connection = None
     try:
         connection = get_db_connection()
+
         with connection.cursor() as cursor:
-            cursor.execute("SELECT DATABASE() AS db_name, VERSION() AS db_version")
+            cursor.execute(
+                "SELECT DATABASE() AS db_name, VERSION() AS db_version"
+            )
             result = cursor.fetchone()
+
         return {
             "status": "success",
             "message": "TiDB database connected successfully",
             "database": result["db_name"],
             "version": result["db_version"],
         }
-    except Exception:
-        # Do not expose database host, username, or credentials in public API errors.
-        raise HTTPException(status_code=500, detail="Database connection failed.")
+
+    except Exception as exc:
+        print(
+            f"TiDB connection error: {type(exc).__name__}: {exc}",
+            flush=True
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Database connection failed."
+        )
+
     finally:
         if connection:
             connection.close()
