@@ -21,6 +21,8 @@ from auth import (
 )
 from database import get_db_connection
 from schemas import LoginRequest, RegisterRequest
+from assessment_routes import router as assessment_router
+from learning_email_service import send_enrollment_email
 
 
 # =====================================================
@@ -51,6 +53,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Assessment, result email, certificate and download endpoints.
+app.include_router(assessment_router)
 
 security = HTTPBearer(auto_error=False)
 
@@ -586,6 +591,16 @@ def enroll_course(
 
             cursor.execute(
                 """
+                SELECT full_name, email
+                FROM users
+                WHERE user_id = %s
+                """,
+                (student_id,),
+            )
+            student = cursor.fetchone()
+
+            cursor.execute(
+                """
                 INSERT INTO enrollments
                     (student_id, course_id, status)
                 VALUES (%s, %s, 'Active')
@@ -597,9 +612,23 @@ def enroll_course(
 
         connection.commit()
 
+        email_sent = False
+        try:
+            if student and student.get("email"):
+                send_enrollment_email(
+                    student["email"],
+                    student.get("full_name") or "Learner",
+                    course["title"],
+                )
+                email_sent = True
+        except Exception as email_error:
+            # Enrollment remains successful even if SMTP is not configured.
+            print(f"Enrollment email error: {email_error}", flush=True)
+
         return {
             "status": "success",
             "message": "Course enrollment successful!",
+            "email_notification_sent": email_sent,
             "enrollment_id": enrollment_id,
             "student_id": student_id,
             "course_id": course_id,

@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import './Dashboard.css'
 
-const API_URL = 'http://127.0.0.1:8000'
+const API_URL = 'https://learnsphere-ai-learning-platform-2.onrender.com'
 const GOAL_KEY = 'learnsphere_weekly_goal'
 const RECENT_KEY = 'learnsphere_recent_course'
 const EMPTY_COURSES = []

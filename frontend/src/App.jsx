@@ -1,6 +1,7 @@
 
 import { useState, useEffect, useRef } from 'react'
 import './App.css'
+import Dashboard from './Dashboard'
 
 const API_URL = 'https://learnsphere-ai-learning-platform-2.onrender.com'
 
@@ -44,6 +45,7 @@ function App() {
   // Authentication and profile states
   const [currentUser, setCurrentUser] = useState(getSavedUser)
   const [showProfileMenu, setShowProfileMenu] = useState(false)
+  const [showDashboard, setShowDashboard] = useState(false)
 
   // Registration states
   const [showRegister, setShowRegister] = useState(false)
@@ -82,6 +84,12 @@ function App() {
   const [isLoadingVideo, setIsLoadingVideo] = useState(false)
   const [isCompletingVideo, setIsCompletingVideo] = useState(false)
   const [videoMessage, setVideoMessage] = useState('')
+  const [assessmentQuestions, setAssessmentQuestions] = useState([])
+  const [assessmentAnswers, setAssessmentAnswers] = useState({})
+  const [assessmentResult, setAssessmentResult] = useState(null)
+  const [assessmentMessage, setAssessmentMessage] = useState('')
+  const [isLoadingAssessment, setIsLoadingAssessment] = useState(false)
+  const [isSubmittingAssessment, setIsSubmittingAssessment] = useState(false)
   const videoContainerRef = useRef(null)
   const videoPlayerRef = useRef(null)
   const videoCompletionStartedRef = useRef(false)
@@ -114,6 +122,74 @@ function App() {
     }
   }
 
+  const loadAssessment = async (courseId) => {
+    setIsLoadingAssessment(true)
+    setAssessmentMessage('')
+    setAssessmentResult(null)
+    setAssessmentAnswers({})
+    try {
+      const response = await fetch(`${API_URL}/api/courses/${courseId}/assessment`, {
+        headers: getAuthHeaders()
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(getErrorMessage(data, 'Unable to load assessment.'))
+      setAssessmentQuestions(Array.isArray(data.questions) ? data.questions : [])
+    } catch (error) {
+      setAssessmentQuestions([])
+      setAssessmentMessage(error.message || 'Assessment is not available yet.')
+    } finally {
+      setIsLoadingAssessment(false)
+    }
+  }
+
+  const submitAssessment = async () => {
+    if (!learningCourse) return
+    if (assessmentQuestions.length !== 10 || Object.keys(assessmentAnswers).length !== 10) {
+      setAssessmentMessage('Please answer all 10 questions.')
+      return
+    }
+    setIsSubmittingAssessment(true)
+    setAssessmentMessage('')
+    try {
+      const response = await fetch(`${API_URL}/api/courses/${learningCourse.course_id}/assessment/submit`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ answers: assessmentAnswers })
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(getErrorMessage(data, 'Assessment submission failed.'))
+      setAssessmentResult(data)
+      setAssessmentMessage(data.message || 'Assessment submitted.')
+    } catch (error) {
+      setAssessmentMessage(error.message || 'Unable to submit assessment.')
+    } finally {
+      setIsSubmittingAssessment(false)
+    }
+  }
+
+  const downloadCertificate = async (certificateCode) => {
+    try {
+      const response = await fetch(`${API_URL}/api/certificates/${encodeURIComponent(certificateCode)}/download`, {
+        headers: getAuthHeaders()
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        throw new Error(getErrorMessage(data, 'Certificate download failed.'))
+      }
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `LearnSphere-${certificateCode}.pdf`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      setAssessmentMessage(error.message)
+    }
+  }
+
   const openCourseLearning = async (course) => {
     if (!currentUser) {
       setSelectedCourse(null)
@@ -132,6 +208,10 @@ function App() {
     setLessons([])
     setVideoData(null)
     setVideoMessage('')
+    setAssessmentQuestions([])
+    setAssessmentAnswers({})
+    setAssessmentResult(null)
+    setAssessmentMessage('')
 
     try {
       const headers = getAuthHeaders()
@@ -160,7 +240,10 @@ function App() {
       setLessons(Array.isArray(lessonsData.lessons) ? lessonsData.lessons : [])
 
       try {
-        await fetchVideoStatus(course.course_id)
+        const videoStatus = await fetchVideoStatus(course.course_id)
+        if (videoStatus?.is_completed) {
+          await loadAssessment(course.course_id)
+        }
       } catch (videoError) {
         setVideoMessage(videoError.message)
       }
@@ -232,6 +315,7 @@ function App() {
         video_id: data.video_id || previous?.video_id
       }))
       setVideoMessage(data.message || 'Video completed! Assessment is now unlocked.')
+      await loadAssessment(learningCourse.course_id)
     } catch (error) {
       console.error('Video completion error:', error)
       videoCompletionStartedRef.current = false
@@ -514,6 +598,7 @@ function App() {
 
     setCurrentUser(null)
     setShowProfileMenu(false)
+    setShowDashboard(false)
     setShowLogin(false)
     setSelectedCourse(null)
     setLearningCourse(null)
@@ -600,6 +685,19 @@ function App() {
                     </strong>
                   </div>
 
+                  {currentUser.role === 'student' && (
+                    <button
+                      type="button"
+                      className="logout-btn"
+                      onClick={() => {
+                        setShowDashboard(true)
+                        setShowProfileMenu(false)
+                      }}
+                    >
+                      📊 My Dashboard
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className="logout-btn"
@@ -644,6 +742,18 @@ function App() {
         </div>
       </header>
 
+      {showDashboard && currentUser ? (
+        <Dashboard
+          user={currentUser}
+          courses={courses}
+          onOpenCourse={(course) => {
+            setShowDashboard(false)
+            openCourseLearning(course)
+          }}
+          onLogout={handleLogout}
+          onExplore={() => setShowDashboard(false)}
+        />
+      ) : (
       <main>
 
         {/* Hero Section */}
@@ -858,6 +968,7 @@ function App() {
         </section>
 
       </main>
+      )}
 
       {/* Course Details Popup */}
       {selectedCourse && (
@@ -1000,6 +1111,54 @@ function App() {
               {isCompletingVideo && <p>Saving video completion...</p>}
               {videoMessage && <p className="register-message" role="status">{videoMessage}</p>}
             </div>
+
+            {videoData?.is_completed && (
+              <div style={{ borderTop: '1px solid #e2e8f0', marginTop: '24px', paddingTop: '20px' }}>
+                <h3>Course Assessment</h3>
+                <p>Answer all 10 questions. You need at least 50/100 to pass.</p>
+                {isLoadingAssessment ? (
+                  <p>Loading assessment...</p>
+                ) : assessmentQuestions.length === 10 ? (
+                  <>
+                    {assessmentQuestions.map((question, index) => (
+                      <div key={question.question_id} style={{ padding: '14px', margin: '12px 0', border: '1px solid #dce3ee', borderRadius: '10px' }}>
+                        <strong>{index + 1}. {question.question_text}</strong>
+                        {['A', 'B', 'C', 'D'].map((letter) => (
+                          <label key={letter} style={{ display: 'block', marginTop: '8px', cursor: 'pointer' }}>
+                            <input
+                              type="radio"
+                              name={`question-${question.question_id}`}
+                              checked={assessmentAnswers[String(question.question_id)] === letter}
+                              onChange={() => setAssessmentAnswers((previous) => ({ ...previous, [String(question.question_id)]: letter }))}
+                            />
+                            {' '}{letter}. {question[`option_${letter.toLowerCase()}`]}
+                          </label>
+                        ))}
+                      </div>
+                    ))}
+                    <button className="signup-btn" onClick={submitAssessment} disabled={isSubmittingAssessment}>
+                      {isSubmittingAssessment ? 'Submitting...' : 'Submit Assessment'}
+                    </button>
+                  </>
+                ) : (
+                  <button className="signup-btn" onClick={() => loadAssessment(learningCourse.course_id)} disabled={isLoadingAssessment}>
+                    Load Assessment
+                  </button>
+                )}
+                {assessmentMessage && <p className="register-message" role="status">{assessmentMessage}</p>}
+                {assessmentResult && (
+                  <div style={{ marginTop: '16px', padding: '16px', borderRadius: '12px', background: assessmentResult.passed ? '#f0fdf4' : '#fef2f2' }}>
+                    <h4>{assessmentResult.result}: {assessmentResult.score}/100</h4>
+                    <p>{assessmentResult.message}</p>
+                    {assessmentResult.certificate?.certificate_code && (
+                      <button className="signup-btn" onClick={() => downloadCertificate(assessmentResult.certificate.certificate_code)}>
+                        Download Certificate PDF
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
