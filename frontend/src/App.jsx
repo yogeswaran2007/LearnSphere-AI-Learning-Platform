@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef } from 'react'
 import './App.css'
 
-const API_URL = 'https://learnsphere-ai-learning-platform-1.onrender.com'
+const API_URL = 'https://learnsphere-ai-learning-platform-2.onrender.com'
 
 // Read saved user session
 const getSavedUser = () => {
