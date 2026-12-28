@@ -9,6 +9,7 @@ from fastapi import (
     FastAPI,
     HTTPException,
     Depends,
+    BackgroundTasks,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -35,26 +36,33 @@ app = FastAPI(
     version="2.0.0",
 )
 
+
 default_origins = [
     "http://localhost:5173",
     "https://yogeswaran2007.github.io",
 ]
 
 extra_origins = [
-    origin.strip()
+    origin.strip().rstrip("/")
     for origin in os.getenv("CORS_ORIGINS", "").split(",")
     if origin.strip()
 ]
 
+allowed_origins = list(
+    dict.fromkeys(default_origins + extra_origins)
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(dict.fromkeys(default_origins + extra_origins)),
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
+    max_age=600,
 )
 
-# Assessment, result email, certificate and download endpoints.
+
 app.include_router(assessment_router)
 
 security = HTTPBearer(auto_error=False)
@@ -66,6 +74,38 @@ security = HTTPBearer(auto_error=False)
 
 def get_connection():
     return get_db_connection()
+
+
+# =====================================================
+# BACKGROUND EMAIL HELPER
+# =====================================================
+
+def send_enrollment_email_safely(
+    email: str,
+    full_name: str,
+    course_title: str,
+):
+    """
+    Send enrollment email in the background.
+    Email failure must not affect course enrollment.
+    """
+    try:
+        send_enrollment_email(
+            email,
+            full_name,
+            course_title,
+        )
+
+        print(
+            f"Enrollment email sent successfully to {email}",
+            flush=True,
+        )
+
+    except Exception as email_error:
+        print(
+            f"Background enrollment email error: {email_error}",
+            flush=True,
+        )
 
 
 # =====================================================
@@ -530,6 +570,7 @@ def get_courses():
         if connection:
             connection.close()
 
+
 # =====================================================
 # ENROLL IN COURSE
 # =====================================================
@@ -537,6 +578,7 @@ def get_courses():
 @app.post("/api/courses/{course_id}/enroll")
 def enroll_course(
     course_id: int,
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
 ):
     connection = None
@@ -597,6 +639,7 @@ def enroll_course(
                 """,
                 (student_id,),
             )
+
             student = cursor.fetchone()
 
             cursor.execute(
@@ -610,25 +653,25 @@ def enroll_course(
 
             enrollment_id = cursor.lastrowid
 
+        # Save enrollment before scheduling the email.
         connection.commit()
 
-        email_sent = False
-        try:
-            if student and student.get("email"):
-                send_enrollment_email(
-                    student["email"],
-                    student.get("full_name") or "Learner",
-                    course["title"],
-                )
-                email_sent = True
-        except Exception as email_error:
-            # Enrollment remains successful even if SMTP is not configured.
-            print(f"Enrollment email error: {email_error}", flush=True)
+        email_queued = False
+
+        if student and student.get("email"):
+            background_tasks.add_task(
+                send_enrollment_email_safely,
+                student["email"],
+                student.get("full_name") or "Learner",
+                course["title"],
+            )
+            email_queued = True
 
         return {
             "status": "success",
             "message": "Course enrollment successful!",
-            "email_notification_sent": email_sent,
+            "email_notification_sent": False,
+            "email_notification_queued": email_queued,
             "enrollment_id": enrollment_id,
             "student_id": student_id,
             "course_id": course_id,
@@ -1114,6 +1157,7 @@ def get_course_video(
             connection.close()
 
 
+
 # =====================================================
 # COMPLETE COURSE VIDEO
 # =====================================================
@@ -1224,7 +1268,7 @@ def complete_course_video(
 
             cursor.execute(
                 """
-                SELECT progress_id
+                SELECT video_progress_id
                 FROM video_progress
                 WHERE student_id = %s
                 AND course_id = %s
@@ -1242,10 +1286,11 @@ def complete_course_video(
                     SET video_id = %s,
                         is_completed = 1,
                         completed_at = CURRENT_TIMESTAMP
-                    WHERE progress_id = %s
+                    WHERE video_progress_id = %s
                     """,
-                    (video_id, existing["progress_id"]),
+                    (video_id, existing["video_progress_id"]),
                 )
+
             else:
                 cursor.execute(
                     """
