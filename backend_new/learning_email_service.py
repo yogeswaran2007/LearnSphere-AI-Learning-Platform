@@ -4,6 +4,10 @@ import html
 from email.message import EmailMessage
 from pathlib import Path
 from dotenv import load_dotenv
+import json
+import base64
+import urllib.request
+import urllib.error
 
 
 # Load SMTP settings from backend/.env
@@ -12,35 +16,110 @@ load_dotenv(BASE_DIR / ".env")
 
 SMTP_EMAIL = os.getenv("SMTP_EMAIL")
 SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD")
+EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "smtp").lower()
+BREVO_API_KEY = os.getenv("BREVO_API_KEY")
+SENDER_EMAIL = os.getenv("SENDER_EMAIL") or SMTP_EMAIL
+
 
 
 def send_email(to_email: str, subject: str, plain_text: str, html_content: str,
                attachments=None) -> bool:
-    """Send a multipart email, optionally with file attachments."""
-    if not SMTP_EMAIL or not SMTP_APP_PASSWORD:
-        raise ValueError("SMTP email settings are missing in .env")
+    """Send email through Gmail SMTP locally or Brevo API on Render."""
 
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = f"LearnSphere Team <{SMTP_EMAIL}>"
-    message["To"] = to_email
-    message.set_content(plain_text)
-    message.add_alternative(html_content, subtype="html")
+    if not SENDER_EMAIL:
+        raise ValueError("SENDER_EMAIL is missing in .env")
 
-    for attachment in attachments or []:
-        filename, content, maintype, subtype = attachment
-        message.add_attachment(
-            content,
-            maintype=maintype,
-            subtype=subtype,
-            filename=filename,
+    # Brevo HTTPS API
+    if EMAIL_PROVIDER == "brevo":
+
+        if not BREVO_API_KEY:
+            raise ValueError("BREVO_API_KEY is missing")
+
+        payload = {
+            "sender": {
+                "name": "LearnSphere Team",
+                "email": SENDER_EMAIL,
+            },
+            "to": [{"email": to_email}],
+            "subject": subject,
+            "textContent": plain_text,
+            "htmlContent": html_content,
+        }
+
+        # Preserve PDF and other attachments
+        if attachments:
+            payload["attachment"] = []
+
+            for filename, content, maintype, subtype in attachments:
+                payload["attachment"].append({
+                    "name": filename,
+                    "content": base64.b64encode(content).decode("ascii"),
+                })
+
+        data = json.dumps(payload).encode("utf-8")
+
+        request = urllib.request.Request(
+            "https://api.brevo.com/v3/smtp/email",
+            data=data,
+            headers={
+                "accept": "application/json",
+                "api-key": BREVO_API_KEY,
+                "content-type": "application/json",
+            },
+            method="POST",
         )
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
-        server.login(SMTP_EMAIL, SMTP_APP_PASSWORD.replace(" ", ""))
-        server.send_message(message)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                response_body = response.read().decode("utf-8")
+                print(
+                    f"Brevo email accepted: {response_body}",
+                    flush=True,
+                )
 
-    return True
+            return True
+
+        except urllib.error.HTTPError as exc:
+            error_body = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(
+                f"Brevo API error {exc.code}: {error_body}"
+            ) from exc
+
+    # Existing Gmail SMTP method for local development
+    if EMAIL_PROVIDER == "smtp":
+
+        if not SMTP_EMAIL or not SMTP_APP_PASSWORD:
+            raise ValueError("SMTP email settings are missing in .env")
+
+        message = EmailMessage()
+        message["Subject"] = subject
+        message["From"] = f"LearnSphere Team <{SMTP_EMAIL}>"
+        message["To"] = to_email
+        message.set_content(plain_text)
+        message.add_alternative(html_content, subtype="html")
+
+        for attachment in attachments or []:
+            filename, content, maintype, subtype = attachment
+            message.add_attachment(
+                content,
+                maintype=maintype,
+                subtype=subtype,
+                filename=filename,
+            )
+
+        with smtplib.SMTP_SSL(
+            "smtp.gmail.com", 465, timeout=30
+        ) as server:
+            server.login(
+                SMTP_EMAIL,
+                SMTP_APP_PASSWORD.replace(" ", ""),
+            )
+            server.send_message(message)
+
+        return True
+
+    raise ValueError(f"Unsupported EMAIL_PROVIDER: {EMAIL_PROVIDER}")
+
 
 
 def _email_shell(title: str, accent: str, body: str) -> str:
@@ -178,12 +257,18 @@ def send_certificate_email(
     certificate_code: str,
     completion_date: str,
     pdf_bytes: bytes | None = None,
+    assessment_score=None,
 ):
     """Send certificate details and attach the generated PDF when provided."""
     name = html.escape(full_name)
     course = html.escape(course_title)
     code = html.escape(certificate_code)
     date = html.escape(completion_date)
+    score_text = (
+          f"{int(assessment_score)}%"
+        if assessment_score is not None
+        else "Not available"
+    )
     subject = "Congratulations! Your LearnSphere Certificate Has Been Issued"
 
     plain = f"""Hello {full_name},
@@ -192,6 +277,7 @@ Congratulations! You have successfully completed {course_title}.
 Your LearnSphere certificate has been issued.
 Certificate ID: {certificate_code}
 Completion Date: {completion_date}
+Assessment Score: {score_text}
 
 Your PDF certificate is attached to this email.
 
@@ -204,6 +290,7 @@ LearnSphere Team"""
   <div style="font-size:18px;font-weight:bold;color:#166534;">{course}</div>
   <p style="margin:14px 0 6px;"><strong>Certificate ID:</strong> {code}</p>
   <p style="margin:6px 0;"><strong>Completion Date:</strong> {date}</p>
+  <p style="margin:6px 0;"><strong>Assessment Score:</strong> {html.escape(score_text)}</p>
   <p style="margin:6px 0;color:#15803d;font-weight:bold;">Status: Issued</p>
 </div>
 <p>Your PDF certificate is attached to this email for your records.</p>"""
