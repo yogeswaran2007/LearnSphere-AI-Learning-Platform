@@ -8,6 +8,7 @@ import json
 import base64
 import urllib.request
 import urllib.error
+import urllib.parse
 
 
 # Load SMTP settings from backend/.env
@@ -19,16 +20,133 @@ SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD")
 EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "smtp").lower()
 BREVO_API_KEY = os.getenv("BREVO_API_KEY")
 SENDER_EMAIL = os.getenv("SENDER_EMAIL") or SMTP_EMAIL
+# Gmail API OAuth settings for Render
+GMAIL_CLIENT_ID = os.getenv("GMAIL_CLIENT_ID")
+GMAIL_CLIENT_SECRET = os.getenv("GMAIL_CLIENT_SECRET")
+GMAIL_REFRESH_TOKEN = os.getenv("GMAIL_REFRESH_TOKEN")
 
+def _get_gmail_access_token() -> str:
+    """Generate a fresh Gmail API access token using OAuth refresh token."""
 
+    if not all([
+        GMAIL_CLIENT_ID,
+        GMAIL_CLIENT_SECRET,
+        GMAIL_REFRESH_TOKEN,
+    ]):
+        raise ValueError("Gmail API OAuth settings are missing")
 
+    token_data = urllib.parse.urlencode({
+        "client_id": GMAIL_CLIENT_ID,
+        "client_secret": GMAIL_CLIENT_SECRET,
+        "refresh_token": GMAIL_REFRESH_TOKEN,
+        "grant_type": "refresh_token",
+    }).encode("utf-8")
+
+    request = urllib.request.Request(
+        "https://oauth2.googleapis.com/token",
+        data=token_data,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read().decode("utf-8"))
+
+        access_token = result.get("access_token")
+
+        if not access_token:
+            raise RuntimeError("Google did not return an access token")
+
+        return access_token
+
+    except urllib.error.HTTPError as exc:
+        error_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"Gmail OAuth token error {exc.code}: {error_body}"
+        ) from exc
+def _send_gmail_api(
+    to_email: str,
+    subject: str,
+    plain_text: str,
+    html_content: str,
+    attachments=None,
+) -> bool:
+    """Send email using Gmail API over HTTPS."""
+
+    access_token = _get_gmail_access_token()
+
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = f"LearnSphere Team <{SENDER_EMAIL}>"
+    message["To"] = to_email
+
+    message.set_content(plain_text)
+    message.add_alternative(html_content, subtype="html")
+
+    for attachment in attachments or []:
+        filename, content, maintype, subtype = attachment
+
+        message.add_attachment(
+            content,
+            maintype=maintype,
+            subtype=subtype,
+            filename=filename,
+        )
+
+    raw_message = base64.urlsafe_b64encode(
+        message.as_bytes()
+    ).decode("ascii")
+
+    payload = json.dumps({
+        "raw": raw_message
+    }).encode("utf-8")
+
+    request = urllib.request.Request(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
+
+        print(
+            f"Gmail API email sent successfully: {result.get('id')}",
+            flush=True,
+        )
+
+        return True
+
+    except urllib.error.HTTPError as exc:
+        error_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"Gmail API error {exc.code}: {error_body}"
+        ) from exc
 def send_email(to_email: str, subject: str, plain_text: str, html_content: str,
                attachments=None) -> bool:
     """Send email through Gmail SMTP locally or Brevo API on Render."""
 
     if not SENDER_EMAIL:
         raise ValueError("SENDER_EMAIL is missing in .env")
-
+        # Gmail API over HTTPS (Render)
+    if EMAIL_PROVIDER == "gmail_api":
+        return _send_gmail_api(
+            to_email=to_email,
+            subject=subject,
+            plain_text=plain_text,
+            html_content=html_content,
+            attachments=attachments,
+        )
     # Brevo HTTPS API
     if EMAIL_PROVIDER == "brevo":
 
